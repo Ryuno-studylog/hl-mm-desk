@@ -86,7 +86,7 @@ def strat_momentum(coins, lookback, top, rebalance=7):
     return f
 
 
-def vol_target(strategy, target=0.20, window=30):
+def vol_target(strategy, target=0.20, window=30, periods=365):
     """各銘柄のウェイトを「直近の年率ボラ」が target になるよう縮める（増やしはしない）。
     荒れている時ほど持つ量が減るので、ドローダウンが小さくなる。"""
     def f(hist, i):
@@ -97,14 +97,15 @@ def vol_target(strategy, target=0.20, window=30):
             if len(h) < window + 1:
                 continue
             rets = [math.log(h[j] / h[j - 1]) for j in range(1, len(h))]
-            vol = math.sqrt(sum(r * r for r in rets) / len(rets) * 365)
+            vol = math.sqrt(sum(r * r for r in rets) / len(rets) * periods)
             out[c] = wt * min(1.0, target / vol) if vol > 0 else wt
         return out
     return f
 
 
 # ---------- 実行 ----------
-def backtest(days, closes, fund, strategy, start=None, end=None):
+def backtest(days, closes, fund, strategy, start=None, end=None, cost=COST,
+             default_funding=DEFAULT_FUNDING):
     hist = {c: [] for c in closes}
     w: dict = {}
     eq, curve, turnover = 1.0, [], 0.0
@@ -115,7 +116,9 @@ def backtest(days, closes, fund, strategy, start=None, end=None):
             for c, wt in w.items():
                 if d in closes[c] and hist[c]:
                     r += wt * (closes[c][d] / hist[c][-1] - 1)
-                    r -= wt * fund[c].get(d, DEFAULT_FUNDING if d < min(fund[c] or [0]) or not fund[c] else 0.0)
+                    if default_funding or fund.get(c):
+                        fc = fund.get(c) or {}
+                        r -= wt * fc.get(d, default_funding if not fc or d < min(fc) else 0.0)
             if (start is None or d >= start) and (end is None or d < end):
                 eq *= 1 + r
         for c in closes:
@@ -124,14 +127,14 @@ def backtest(days, closes, fund, strategy, start=None, end=None):
         new = strategy(hist, i)
         chg = sum(abs(new.get(c, 0) - w.get(c, 0)) for c in set(new) | set(w))
         if (start is None or d >= start) and (end is None or d < end):
-            eq *= 1 - chg * COST
+            eq *= 1 - chg * cost
             turnover += chg
             curve.append((d, eq))
         w = new
     return curve, turnover
 
 
-def stats(curve, turnover):
+def stats(curve, turnover, periods=365):
     if len(curve) < 2:
         return {}
     eqs = [e for _, e in curve]
@@ -144,7 +147,7 @@ def stats(curve, turnover):
         peak = max(peak, e)
         mdd = max(mdd, 1 - e / peak)
     cagr = eqs[-1] ** (1 / yrs) - 1 if yrs > 0 else 0
-    return {"年率": cagr, "最大DD": mdd, "シャープ": mu / sd * math.sqrt(365) if sd else 0,
+    return {"年率": cagr, "最大DD": mdd, "シャープ": mu / sd * math.sqrt(periods) if sd else 0,
             "合計": eqs[-1] - 1, "売買/年": turnover / yrs if yrs else 0}
 
 
