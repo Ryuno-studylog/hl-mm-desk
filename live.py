@@ -12,6 +12,7 @@ HL_ACCOUNT_ADDRESS（メインのアカウントのアドレス）が必要。
 """
 import argparse
 import csv
+import json
 import math
 import os
 import queue
@@ -53,10 +54,43 @@ class Resting:
     sz: float
 
 
+LIVE_FILL_FIELDS = ["time", "coin", "side", "px", "sz", "dir", "start_position", "closed_pnl",
+                    "fee", "fee_token", "crossed", "oid", "tid", "hash"]
+
+
+class FillLogger:
+    """本番の自分の約定（userFills）をCSVに追記する。分析と税金の計算用。"""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.seen: set = set()
+        new = not os.path.exists(path) or os.path.getsize(path) == 0
+        self.f = open(path, "a", newline="")
+        self.w = csv.writer(self.f)
+        if new:
+            self.w.writerow(LIVE_FILL_FIELDS)
+            self.f.flush()
+
+    def on_user_fills(self, msg):
+        data = msg.get("data", {})
+        if data.get("isSnapshot"):      # 接続時に送られてくる過去分は記録しない
+            return
+        for x in data.get("fills", []):
+            if x.get("tid") in self.seen:
+                continue
+            self.seen.add(x.get("tid"))
+            self.w.writerow([x.get("time"), x.get("coin"), "buy" if x.get("side") == "B" else "sell",
+                             x.get("px"), x.get("sz"), x.get("dir"), x.get("startPosition"),
+                             x.get("closedPnl"), x.get("fee"), x.get("feeToken"), x.get("crossed"),
+                             x.get("oid"), x.get("tid"), x.get("hash")])
+        self.f.flush()
+
+
 class LiveDesk:
     """実際に注文を出すデスク。info / exchange は hyperliquid SDK のオブジェクト（テストでは偽物を注入）。"""
 
-    def __init__(self, p: Params, coins, info, exchange, address: str, log=print):
+    def __init__(self, p: Params, coins, info, exchange, address: str, log=print,
+                 state_path: str | None = None):
         self.p, self.coins, self.info, self.ex, self.addr, self.log = p, coins, info, exchange, address, log
         self.sz_dec = {u["name"]: u["szDecimals"] for u in info.meta()["universe"]}
         missing = [c for c in coins if c not in self.sz_dec]
@@ -67,6 +101,11 @@ class LiveDesk:
         self.t_open = {c: None for c in coins}
         self.start_equity = None
         self.halted = False
+        # 開始資産をファイルに残す：再起動しても最大ドローダウンを最初の資産から測るため
+        self.state_path = state_path
+        if state_path and os.path.exists(state_path):
+            with open(state_path) as f:
+                self.start_equity = json.load(f)["start_equity"]
 
     def setup(self):
         for c in self.coins:
@@ -105,6 +144,9 @@ class LiveDesk:
         opens = self._open_orders()
         if self.start_equity is None:
             self.start_equity = equity
+            if self.state_path:
+                with open(self.state_path, "w") as f:
+                    json.dump({"start_equity": equity, "started_at": now}, f)
             if p.max_account_usd and equity > p.max_account_usd * 1.05:
                 self.halted = True
                 raise SystemExit(
@@ -245,7 +287,8 @@ def _report(desks, fills: str, title: str):
         r.write_fills(fills_path(fills, r.name))
 
 
-def run_live(p: Params, coins, testnet: bool, interval: float):
+def run_live(p: Params, coins, testnet: bool, interval: float, fills_log: str = "live_fills.csv",
+             state_path: str = "live_state.json"):
     import eth_account
     from hyperliquid.exchange import Exchange
     from hyperliquid.info import Info
@@ -264,9 +307,13 @@ def run_live(p: Params, coins, testnet: bool, interval: float):
     else:
         ex = Exchange(wallet, url, account_address=addr)
         trade_addr = addr
-    desk = LiveDesk(p, coins, info, ex, trade_addr)
+    desk = LiveDesk(p, coins, info, ex, trade_addr, state_path=state_path)
+    if desk.start_equity:
+        print(f"前回の開始資産 ${desk.start_equity:,.2f} を引き継ぎます（リセットするには {state_path} を削除）")
     for c in coins:
         info.subscribe({"type": "trades", "coin": c}, desk.on_trades)
+    logger = FillLogger(fills_log)
+    info.subscribe({"type": "userFills", "user": trade_addr}, logger.on_user_fills)
     desk.setup()
     print(f"{'テストネット' if testnet else '【本番】'}で稼働開始：{', '.join(coins)}  "
           f"レバレッジ{p.leverage}倍  合計建玉{p.max_gross_x}倍  資金上限${p.max_account_usd:,.0f}"
@@ -296,6 +343,7 @@ def main():
     ap.add_argument("--equity", type=float, default=200.0, help="ペーパートレードの初期資産")
     ap.add_argument("--record", help="ペーパートレード中のデータをCSVに保存")
     ap.add_argument("--minutes", type=float, help="ペーパートレードの実行時間")
+    ap.add_argument("--live-fills", default="live_fills.csv", help="本番の約定記録（追記）")
     ap.add_argument("--fills", default="fills.csv",
                     help="ペーパートレードの約定記録（fills_as.csv / fills_naive.csv に保存）")
     a = ap.parse_args()
@@ -307,11 +355,11 @@ def main():
                requote_s=a.interval)
     coins = [c.strip() for c in a.coins.split(",") if c.strip()]
     if a.live:
-        if not a.testnet:
+        if not a.testnet and os.environ.get("HL_CONFIRM_LIVE") != "yes":
             ans = input(f"本番で実際のお金を使います（レバレッジ{p.leverage}倍）。続けるなら yes と入力: ")
             if ans.strip() != "yes":
                 sys.exit("中止しました")
-        run_live(p, coins, a.testnet, a.interval)
+        run_live(p, coins, a.testnet, a.interval, a.live_fills)
     else:
         run_paper(p, coins, a.equity, a.record, a.minutes, a.fills)
 

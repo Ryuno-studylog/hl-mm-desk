@@ -347,3 +347,33 @@ def test_cli_rejects_excess_leverage(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["live.py", "--live"])
     with pytest.raises(SystemExit, match="max-account"):
         live.main()
+
+
+def test_fill_logger_appends_and_skips_snapshot(tmp_path):
+    from live import FillLogger
+    p = tmp_path / "lf.csv"
+    lg = FillLogger(str(p))
+    fill = {"coin": "HYPE", "px": "42.0", "sz": "1", "side": "B", "time": 1, "dir": "Open Long",
+            "startPosition": "0", "closedPnl": "0", "fee": "0.006", "feeToken": "USDC",
+            "crossed": False, "oid": 7, "tid": 99, "hash": "0x"}
+    lg.on_user_fills({"data": {"isSnapshot": True, "fills": [fill]}})
+    lg.on_user_fills({"data": {"fills": [fill]}})
+    lg.on_user_fills({"data": {"fills": [fill]}})          # 重複は無視
+    lines = p.read_text().splitlines()
+    assert len(lines) == 2 and lines[1].startswith("1,HYPE,buy,42.0")
+    FillLogger(str(p)).on_user_fills({"data": {"fills": [dict(fill, tid=100)]}})
+    assert len(p.read_text().splitlines()) == 3              # 再起動後も追記、ヘッダーは1回だけ
+
+
+def test_live_start_equity_persists_across_restart(tmp_path):
+    st = str(tmp_path / "state.json")
+    info = FakeInfo()
+    d = LiveDesk(P, ["HYPE"], info, FakeEx(info), "0x0", log=lambda *a: None, state_path=st)
+    d.step(0)
+    info.equity = 170.0                     # 再起動前に15%減っていた
+    info2_ex = FakeEx(info)
+    d2 = LiveDesk(P, ["HYPE"], info, info2_ex, "0x0", log=lambda *a: None, state_path=st)
+    assert d2.start_equity == 200.0
+    info.equity = 155.0                     # 開始から22.5%減 → 再起動後でも停止する
+    d2.step(5)
+    assert d2.halted

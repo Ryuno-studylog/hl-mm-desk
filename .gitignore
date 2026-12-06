@@ -7,3 +7,6 @@ runs/
 # 秘密鍵は絶対にコミットしない
 .env
 *.key
+
+# 本番の状態・約定記録
+live_state.json

@@ -1,0 +1,20 @@
+# /etc/systemd/system/hl-mm.service に置く。USER をサーバーのユーザー名に、--max-account を入金額（USD）に変える。
+[Unit]
+Description=Hyperliquid market-making desk
+After=network-online.target
+Wants=network-online.target
+# 1時間に3回落ちたら再起動をやめる（壊れたまま動き続けないように）
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/hl-mm-desk
+EnvironmentFile=/home/USER/hl-mm-desk/.env
+ExecStart=/home/USER/hl-mm-desk/.venv/bin/python -u live.py --live --max-account 650 --leverage 1 --max-gross 1
+# 異常終了の時だけ再起動。全停止（最大DD）で正常終了した時は再起動しない
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
