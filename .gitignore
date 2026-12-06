@@ -11,3 +11,4 @@ runs/
 # 本番の状態・約定記録
 live_state.json
 calib.json
+swing/data/
