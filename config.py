@@ -17,7 +17,8 @@ class Params:
 
     # --- サイズとリスク ---
     equity_frac: float = 0.20    # 1ロット = 資産 × equity_frac × leverage ÷ ミッド
-    leverage: float = 3.0        # 元投稿は50。50だと最大在庫が資産の40倍になる
+    leverage: float = 1.0        # レバレッジなし（元投稿は50倍）
+    max_gross_x: float = 1.0     # 全銘柄合計の建玉（＋約定しうる新規注文）は資産のこの倍数まで
     max_lots: float = 4.0        # |q| の上限（ロット数）
     min_edge_bp: float = 0.5     # ミッドから最低この距離は離す（post-onlyの安全幅）
 

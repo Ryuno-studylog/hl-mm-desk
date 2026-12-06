@@ -89,7 +89,8 @@ def test_paper_round_trip_profit():
 
 
 def test_drawdown_halts():
-    desk = PaperDesk(P, ["X"], 1000.0)
+    # レバレッジなしでは1ロットが暴落しても損失は資産の20%に届かないため、3倍で検証
+    desk = PaperDesk(Params(leverage=3), ["X"], 1000.0)
     desk.on_event(Event(0, "X", "mid", 100.0))
     desk.on_event(Event(1, "X", "trade", 0, "S"))       # 買い気配が約定
     desk.on_event(Event(2, "X", "mid", 50.0))           # 暴落
@@ -264,3 +265,51 @@ def test_paper_replay_of_recording(tmp_path):
     p.write_text("t,coin,kind,px,side,sz\n0,X,mid,100,,\n1,X,trade,99,S,1000\n2,X,mid,100,,\n")
     r = run(load_csv(str(p)), P, ["X"], 1000)
     assert len(r.fills) == 1 and r.fills[0].side == "buy"
+
+
+# ---- レバレッジなし・合計建玉の上限 ----
+def test_default_is_unleveraged():
+    assert P.leverage == 1.0 and P.max_gross_x == 1.0
+
+
+def test_exposure_cap_helper():
+    from strategy import apply_exposure_cap
+    # 枠が足りない：在庫ゼロなら両側止める、ロングなら買いだけ止めて売り（減らす側）は残す
+    assert apply_exposure_cap(0, 100, 1, True, True, 50)[:2] == (False, False)
+    assert apply_exposure_cap(2, 100, 1, True, True, 50)[:2] == (False, True)
+    assert apply_exposure_cap(-2, 100, 1, True, True, 50)[:2] == (True, False)
+    # 枠が足りる：在庫ゼロでも1ロット分だけ消費
+    assert apply_exposure_cap(0, 100, 1, True, True, 500) == (True, True, 100)
+
+
+def _gross_worst_case(desk):
+    """全銘柄の建玉＋在庫を増やす側の注文が全部約定した場合の合計（USD）"""
+    tot = 0.0
+    for s in desk.c.values():
+        tot += abs(s.pos) * s.mid
+        op = []
+        if s.bid and s.pos >= 0:
+            op.append(s.bid[0] * s.bid[1])
+        if s.ask and s.pos <= 0:
+            op.append(s.ask[0] * s.ask[1])
+        tot += max(op, default=0)
+    return tot
+
+
+def test_paper_never_exceeds_1x_gross():
+    coins = {"A": 10.0, "B": 2.0, "C": 50.0, "D": 1.0, "E": 7.0, "F": 0.3}
+    ev = synthetic_events(coins, 0.5, seed=3, impact=0.1)
+    desk = PaperDesk(P, list(coins), 200.0)
+    worst = 0.0
+    for e in ev:
+        desk.on_event(e)
+        if all(s.mid for s in desk.c.values()):
+            worst = max(worst, _gross_worst_case(desk) / desk.equity())
+    assert worst <= 1.0 + 0.02   # 価格変動による誤差だけ許容
+
+
+def test_live_respects_gross_cap():
+    d, info, ex = make_live()
+    info.szi = 4.0          # 4 HYPE × $42 = $168 を保有、資産$200 → 残り$32 < 1ロット$40
+    d.step(0)
+    assert [o["is_buy"] for o in ex.placed] == [False]   # 売り（減らす側）だけ

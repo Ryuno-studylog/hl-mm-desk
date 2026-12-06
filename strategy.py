@@ -121,6 +121,21 @@ def make_quote(p: Params, mid: float, q_lots: float, sigma: float,
     return Quote(mid, r, delta, bid_bp, ask_bp, bid_on, ask_on)
 
 
+def apply_exposure_cap(pos: float, mid: float, lot: float, bid_on: bool, ask_on: bool,
+                       budget: float) -> tuple[bool, bool, float]:
+    """全銘柄合計の建玉上限。在庫を増やす側の注文は、残りの枠（budget, USD）に収まる時だけ出す。
+    戻り値：(買いを出すか, 売りを出すか, この銘柄で使った枠)。
+    在庫ゼロの時は両側とも「増やす側」だが、同時に両方約定しても在庫は相殺されるので1ロット分だけ数える。"""
+    need = lot * mid
+    if need > budget + 1e-9:
+        if pos >= 0:
+            bid_on = False
+        if pos <= 0:
+            ask_on = False
+    opening = (bid_on and pos >= 0) or (ask_on and pos <= 0)
+    return bid_on, ask_on, (need if opening else 0.0)
+
+
 def quote_sizes(pos: float, lot: float) -> tuple[float, float]:
     """(買いサイズ, 売りサイズ)。在庫を減らす側は端数を残さないよう残り全量に合わせる。"""
     bid_sz = ask_sz = lot

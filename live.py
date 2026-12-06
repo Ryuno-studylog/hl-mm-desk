@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from config import Params
 from sim import Event, PaperDesk, compare_table, fills_path
-from strategy import FlowToxicity, VolEstimator, lot_size, make_quote, quote_sizes
+from strategy import FlowToxicity, VolEstimator, apply_exposure_cap, lot_size, make_quote, quote_sizes
 
 # 公開約定の side は成行（テイカー）側："B"=買い、"A"=売り。
 # 実データで確認済み：B の約78%がミッドより上、A の約64%がミッドより下で約定（ずれはミッド更新の遅れ）。
@@ -107,6 +107,9 @@ class LiveDesk:
             return self._halt(f"資産 ${equity:.2f} が最大ドローダウン {p.max_drawdown_pct}% を超えた", opens)
 
         cancels, orders = [], []
+        # 全銘柄合計の建玉枠：今の建玉を引き、新規注文を出すたびに減らしていく
+        budget = p.max_gross_x * equity - sum(abs(float(pos[c]["szi"])) * float(mids[c])
+                                              for c in self.coins if c in pos)
         for c in self.coins:
             mid = float(mids[c])
             sigma = self.vol[c].update(now, mid)
@@ -128,11 +131,13 @@ class LiveDesk:
 
             lot = lot_size(equity, mid, p.equity_frac, p.leverage)
             qt = make_quote(p, mid, szi / lot, sigma, self.tox[c])
+            bid_on, ask_on, used = apply_exposure_cap(szi, mid, lot, qt.bid_on, qt.ask_on, budget)
+            budget -= used
             bsz, asz = quote_sizes(szi, lot)
             dec = self.sz_dec[c]
             want = {
-                "bid": (round_px(qt.bid_px, dec, up=False), round_sz(bsz, dec)) if qt.bid_on else None,
-                "ask": (round_px(qt.ask_px, dec, up=True), round_sz(asz, dec)) if qt.ask_on else None,
+                "bid": (round_px(qt.bid_px, dec, up=False), round_sz(bsz, dec)) if bid_on else None,
+                "ask": (round_px(qt.ask_px, dec, up=True), round_sz(asz, dec)) if ask_on else None,
             }
             for side, w in want.items():
                 if w and (w[1] <= 0 or w[0] * w[1] < MIN_NOTIONAL):
@@ -264,6 +269,8 @@ def main():
     ap = argparse.ArgumentParser(description="Hyperliquid マーケットメイク・デスク")
     ap.add_argument("--coins", default="BTC,ETH,SOL,HYPE,SUI,DOGE")
     ap.add_argument("--leverage", type=float, default=Params.leverage)
+    ap.add_argument("--max-gross", type=float, default=Params.max_gross_x,
+                    help="全銘柄合計の建玉上限（資産の何倍か）")
     ap.add_argument("--live", action="store_true", help="実際に注文を出す")
     ap.add_argument("--testnet", action="store_true")
     ap.add_argument("--interval", type=float, default=Params.requote_s)
@@ -273,7 +280,7 @@ def main():
     ap.add_argument("--fills", default="fills.csv",
                     help="ペーパートレードの約定記録（fills_as.csv / fills_naive.csv に保存）")
     a = ap.parse_args()
-    p = Params(leverage=a.leverage, requote_s=a.interval)
+    p = Params(leverage=a.leverage, max_gross_x=a.max_gross, requote_s=a.interval)
     coins = [c.strip() for c in a.coins.split(",") if c.strip()]
     if a.live:
         if not a.testnet:

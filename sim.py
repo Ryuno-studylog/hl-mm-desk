@@ -15,7 +15,7 @@ import random
 from dataclasses import dataclass, field
 
 from config import Params
-from strategy import FlowToxicity, VolEstimator, lot_size, make_quote, quote_sizes
+from strategy import FlowToxicity, VolEstimator, apply_exposure_cap, lot_size, make_quote, quote_sizes
 
 
 @dataclass
@@ -224,10 +224,27 @@ class PaperDesk:
             s.spread_bp = (s.ask[0] - s.bid[0]) / s.mid * 1e4
         else:
             qt = make_quote(self.p, s.mid, s.pos / lot, s.vol.sigma, s.tox)
-            s.bid = (qt.bid_px, bsz) if qt.bid_on else None
-            s.ask = (qt.ask_px, asz) if qt.ask_on else None
+            bid_on, ask_on, _ = apply_exposure_cap(s.pos, s.mid, lot, qt.bid_on, qt.ask_on,
+                                                   self._exposure_budget(coin, eq))
+            s.bid = (qt.bid_px, bsz) if bid_on else None
+            s.ask = (qt.ask_px, asz) if ask_on else None
             s.spread_bp = qt.delta_bp
         s.last_quote_t = t
+
+    def _exposure_budget(self, coin: str, eq: float) -> float:
+        """資産×max_gross_x から、全銘柄の建玉と他銘柄の新規注文（最悪全部約定）を引いた残り。"""
+        used = 0.0
+        for k, s2 in self.c.items():
+            used += abs(s2.pos) * s2.mid
+            if k == coin:
+                continue
+            opening = []
+            if s2.bid and s2.pos >= 0:
+                opening.append(s2.bid[0] * s2.bid[1])
+            if s2.ask and s2.pos <= 0:
+                opening.append(s2.ask[0] * s2.ask[1])
+            used += max(opening, default=0.0)
+        return self.p.max_gross_x * eq - used
 
     # ---------- イベント処理 ----------
     def on_event(self, e: Event):
@@ -393,12 +410,14 @@ def main():
     ap.add_argument("--hours", type=float, default=14.5)
     ap.add_argument("--equity", type=float, default=200.0)
     ap.add_argument("--leverage", type=float, default=Params.leverage)
+    ap.add_argument("--max-gross", type=float, default=Params.max_gross_x,
+                    help="全銘柄合計の建玉上限（資産の何倍か）")
     ap.add_argument("--impact", type=float, default=0.4, help="合成データの逆選択の強さ")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compare", action="store_true", help="素朴な戦略と並べて比較")
     ap.add_argument("--fills", help="約定記録のCSV（--compare時は _as / _naive が付く）")
     a = ap.parse_args()
-    p = Params(leverage=a.leverage)
+    p = Params(leverage=a.leverage, max_gross_x=a.max_gross)
     if a.csv:
         events = load_csv(a.csv)
         coins = sorted({e.coin for e in events})
