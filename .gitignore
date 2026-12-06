@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+# 相場データ・約定記録（大きい・個人の取引記録）
+runs/
+*.csv
+*.log
+# 秘密鍵は絶対にコミットしない
+.env
+*.key
