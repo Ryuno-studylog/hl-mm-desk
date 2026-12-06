@@ -10,8 +10,9 @@ import sys
 import time
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from backtest import (backtest, stats, strat_buy_hold, strat_donchian, strat_momentum,  # noqa: E402
-                      strat_sma, vol_target)
+from backtest import (backtest, stats, strat_blend, strat_buy_hold, strat_donchian,  # noqa: E402
+                      strat_momentum, strat_pullback, strat_sma, strat_sma_full, vol_target,
+                      with_cash)
 from stock_data import adj_closes  # noqa: E402
 
 COST = 5.0 / 1e4
@@ -21,6 +22,7 @@ UNIVERSES = {
     "米国ETF": {
         "index": "SPY",
         "symbols": ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "IEF", "GLD", "DBC", "VNQ"],
+        "cash": "BIL",
         "split": (2015, 1, 1),
         "names": "S&P500, NASDAQ100, 小型株, 先進国株, 新興国株, 長期国債, 中期国債, 金, 商品, 不動産",
     },
@@ -39,7 +41,21 @@ def ms(y, m, d):
 
 def strategies(u):
     syms, idx = u["symbols"], u["index"]
+    cash = u.get("cash")
+    extra = {}
+    if cash:
+        extra = {
+            "全ETF：200日平均（余った資金は短期国債）": lambda: with_cash(strat_sma(syms, 200), cash),
+            "指数：200日平均（余った資金は短期国債）": lambda: with_cash(strat_sma([idx], 200), cash),
+            "モメンタム6か月 上位3（余りは短期国債）": lambda: with_cash(strat_momentum(syms, 126, 3, 21), cash),
+        }
     return {
+        **extra,
+        "全ETF：200日移動平均＋ボラ15%": lambda: vol_target(strat_sma(syms, 200), 0.15, 30, P),
+        "上昇中のETFに全額（200日）": lambda: strat_sma_full(syms, 200),
+        "上昇中のETFに全額（200日）＋ボラ10%": lambda: vol_target(strat_sma_full(syms, 200), 0.10, 30, P),
+        "上昇中のETFに全額（200日）＋ボラ15%": lambda: vol_target(strat_sma_full(syms, 200), 0.15, 30, P),
+        "上昇中のETFに全額（100日）": lambda: strat_sma_full(syms, 100),
         f"指数を持ち続ける（{idx}）": lambda: strat_buy_hold([idx]),
         "全ETFを等分で持ち続ける": lambda: strat_buy_hold(syms),
         "指数：200日移動平均": lambda: strat_sma([idx], 200),
@@ -50,12 +66,22 @@ def strategies(u):
         "全ETF：ブレイクアウト55/20＋ボラ10%": lambda: vol_target(strat_donchian(syms, 55, 20), 0.10, 30, P),
         "モメンタム6か月 上位3（月1回）": lambda: strat_momentum(syms, 126, 3, 21),
         "モメンタム12か月 上位3（月1回）": lambda: strat_momentum(syms, 252, 3, 21),
+        # --- 頻度を上げた戦略（短期の押し目買い） ---
+        "指数：押し目買い（RSI2<10）": lambda: strat_pullback([idx], 10, 5, 200, 1),
+        "指数：押し目買い（RSI2<5）": lambda: strat_pullback([idx], 5, 5, 200, 1),
+        "全ETF：押し目買い 最大3銘柄": lambda: strat_pullback(syms, 10, 5, 200, 3),
+        "全ETF：押し目買い 最大2銘柄": lambda: strat_pullback(syms, 10, 5, 200, 2),
+        "半分200日平均＋半分押し目買い": lambda: strat_blend([(0.5, strat_sma(syms, 200)),
+                                                       (0.5, strat_pullback(syms, 10, 5, 200, 3))]),
+        "指数200日平均＋押し目買い（指数）": lambda: strat_blend([(0.5, strat_sma([idx], 200)),
+                                                         (0.5, strat_pullback([idx], 10, 5, 200, 1))]),
     }
 
 
 def run_universe(name, u, extra_start=None):
-    closes = {s: adj_closes(s) for s in u["symbols"]}
-    fund = {s: {} for s in u["symbols"]}
+    allsyms = u["symbols"] + ([u["cash"]] if u.get("cash") else [])
+    closes = {s: adj_closes(s) for s in allsyms}
+    fund = {s: {} for s in allsyms}
     days = sorted(set().union(*[set(v) for v in closes.values()]))
     split = ms(*u["split"])
     first = time.strftime("%Y-%m", time.gmtime(days[0] / 1000))

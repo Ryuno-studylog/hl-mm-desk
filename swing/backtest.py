@@ -54,6 +54,17 @@ def strat_sma(coins, n):
     return f
 
 
+def strat_sma_full(coins, n, max_w=0.5):
+    """N日平均より上の銘柄だけに資金を全部回す（等分、1銘柄 max_w まで）。全部下なら現金。"""
+    def f(hist, i):
+        up = [c for c in coins if (m := sma(hist[c], n)) is not None and hist[c][-1] > m]
+        if not up:
+            return {}
+        w = min(max_w, 1 / len(up))
+        return {c: w for c in up}
+    return f
+
+
 def strat_donchian(coins, n_in, n_out):
     """N日高値を更新したら買い、M日安値を割ったら売り。資金は銘柄数で等分。"""
     state = {c: False for c in coins}
@@ -83,6 +94,65 @@ def strat_momentum(coins, lookback, top, rebalance=7):
         best = sorted((r, c) for c, r in rets.items() if r > 0)[-top:]
         cur = {c: 1 / top for _, c in best}
         return cur
+    return f
+
+
+def rsi(xs, n=2):
+    """RSI（相対力指数）。直近n日の値上がり幅と値下がり幅の比。0〜100、低いほど売られすぎ。"""
+    if len(xs) < n + 1:
+        return None
+    up = dn = 0.0
+    for j in range(len(xs) - n, len(xs)):
+        ch = xs[j] - xs[j - 1]
+        up += max(ch, 0)
+        dn += max(-ch, 0)
+    return 100.0 if dn == 0 else 100 - 100 / (1 + up / dn)
+
+
+def strat_pullback(coins, entry=10, exit_sma=5, trend=200, max_pos=3):
+    """短期の押し目買い：上昇トレンド中（終値＞200日平均）にRSI(2)が entry 未満まで売られたら買い、
+    終値が5日平均を上回ったら売る。同時に持つのは max_pos 銘柄まで（1銘柄＝資金の 1/max_pos）。"""
+    held: set = set()
+
+    def f(hist, i):
+        for c in list(held):
+            h = hist[c]
+            if len(h) >= exit_sma and h[-1] > sma(h, exit_sma):
+                held.discard(c)
+        cands = []
+        for c in coins:
+            h = hist[c]
+            if c in held or len(h) < trend:
+                continue
+            r = rsi(h, 2)
+            if h[-1] > sma(h, trend) and r is not None and r < entry:
+                cands.append((r, c))
+        for _, c in sorted(cands):
+            if len(held) < max_pos:
+                held.add(c)
+        return {c: 1 / max_pos for c in held}
+    return f
+
+
+def strat_blend(parts):
+    """複数の戦略に資金を分ける。parts: [(比率, 戦略), ...]"""
+    def f(hist, i):
+        out: dict = {}
+        for wt, s in parts:
+            for c, x in s(hist, i).items():
+                out[c] = out.get(c, 0) + wt * x
+        return out
+    return f
+
+
+def with_cash(strategy, cash):
+    """使っていない資金を短期国債ETFなど（cash）で持つ。現金の利息分を取り込む。"""
+    def f(hist, i):
+        w = strategy(hist, i)
+        rest = 1 - sum(w.values())
+        if rest > 1e-9 and hist.get(cash):
+            w = {**w, cash: w.get(cash, 0) + rest}
+        return w
     return f
 
 
