@@ -377,3 +377,15 @@ def test_live_start_equity_persists_across_restart(tmp_path):
     info.equity = 155.0                     # 開始から22.5%減 → 再起動後でも停止する
     d2.step(5)
     assert d2.halted
+
+
+def test_live_exits_when_feed_goes_stale():
+    import pytest
+    d, info, ex = make_live()
+    d.on_trades({"data": []})
+    t = d.last_ws
+    d.step(t + 1)
+    assert info.orders                        # 正常時は注文が出ている
+    with pytest.raises(SystemExit) as e:
+        d.step(t + 120)                       # 2分データが来ない
+    assert e.value.code == 3 and not info.orders and d.halted

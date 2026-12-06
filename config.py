@@ -42,6 +42,7 @@ class Params:
 
     # --- 気配の更新 ---
     requote_s: float = 5.0
+    ws_stale_s: float = 60.0            # 相場データがこの秒数届かなければ接続切れとみなす
     requote_threshold_bp: float = 1.0   # 気配の変化がこれ未満なら出し直さない（レート制限対策）
 
     # --- 比較用の素朴な戦略（Jane Street大会の51行版相当） ---

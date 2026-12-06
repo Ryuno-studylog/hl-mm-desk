@@ -101,6 +101,7 @@ class LiveDesk:
         self.t_open = {c: None for c in coins}
         self.start_equity = None
         self.halted = False
+        self.last_ws = None   # 最後に相場データ（約定）が届いた時刻
         # 開始資産をファイルに残す：再起動しても最大ドローダウンを最初の資産から測るため
         self.state_path = state_path
         if state_path and os.path.exists(state_path):
@@ -112,6 +113,7 @@ class LiveDesk:
             self.ex.update_leverage(int(math.ceil(self.p.leverage)), c, True)
 
     def on_trades(self, msg):
+        self.last_ws = time.time()
         for tr in msg.get("data", []):
             if tr["coin"] in self.tox and tr["side"] in TAKER_SIDE:
                 self.tox[tr["coin"]].add(TAKER_SIDE[tr["side"]], float(tr["sz"]) * float(tr["px"]))
@@ -137,6 +139,17 @@ class LiveDesk:
         if self.halted:
             return
         p = self.p
+        if self.last_ws is None:
+            self.last_ws = now
+        if now - self.last_ws > p.ws_stale_s:
+            # 接続が切れたまま注文を出し続けない：注文を取り消して異常終了 → systemdが再起動してつなぎ直す
+            self.log(f"[接続切れ] 相場データが{now - self.last_ws:.0f}秒届いていません。注文を取り消して終了します")
+            opens = self._open_orders()
+            cancels = [{"coin": c, "oid": r.oid} for c in opens for s in opens[c].values() for r in s]
+            if cancels:
+                self.ex.bulk_cancel(cancels)
+            self.halted = True
+            raise SystemExit(3)
         mids = self.info.all_mids()
         st = self.info.user_state(self.addr)
         equity = float(st["marginSummary"]["accountValue"])
@@ -231,10 +244,17 @@ def run_paper(p: Params, coins, equity: float, record: str | None, minutes: floa
     from hyperliquid.utils import constants
 
     q: queue.Queue = queue.Queue()
-    info = Info(constants.MAINNET_API_URL, skip_ws=False)
-    info.subscribe({"type": "allMids"}, lambda m: q.put(("mids", m)))
-    for c in coins:
-        info.subscribe({"type": "trades", "coin": c}, lambda m: q.put(("trades", m)))
+
+    def connect():
+        i = Info(constants.MAINNET_API_URL, skip_ws=False)
+        i.subscribe({"type": "allMids"}, lambda m: q.put(("mids", m)))
+        for c in coins:
+            i.subscribe({"type": "trades", "coin": c}, lambda m: q.put(("trades", m)))
+        return i
+
+    info = connect()
+    last_msg = time.time()
+    reconnects = 0
     desks = [PaperDesk(p, coins, equity, "as"), PaperDesk(p, coins, equity, "naive")]
     writer = None
     if record:
@@ -249,7 +269,20 @@ def run_paper(p: Params, coins, equity: float, record: str | None, minutes: floa
             try:
                 kind, m = q.get(timeout=1)
             except queue.Empty:
+                if time.time() - last_msg > p.ws_stale_s:
+                    reconnects += 1
+                    print(f"[再接続] 相場データが{p.ws_stale_s:.0f}秒届かないので接続し直します（{reconnects}回目）")
+                    try:
+                        info.disconnect_websocket()
+                    except Exception:
+                        pass
+                    try:
+                        info = connect()
+                    except Exception as ex:
+                        print(f"[再接続失敗] {ex}")
+                    last_msg = time.time()
                 continue
+            last_msg = time.time()
             events = []
             if kind == "mids":
                 now = time.time()
