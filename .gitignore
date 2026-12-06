@@ -12,3 +12,4 @@ runs/
 live_state.json
 calib.json
 swing/data/
+research/scratch_*/
