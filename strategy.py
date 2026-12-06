@@ -106,10 +106,13 @@ class Quote:
 
 
 def make_quote(p: Params, mid: float, q_lots: float, sigma: float,
-               tox: FlowToxicity | None = None) -> Quote:
+               tox: FlowToxicity | None = None, coin: str | None = None) -> Quote:
     """気配を出す前の問い：在庫はどれだけか（q）、相場はさらに押し付けてくるか（tox）。"""
+    kappa = p.kappa_for(coin) if coin else p.kappa
     r = reservation_offset_bp(q_lots, p.gamma, sigma, p.horizon_min)
-    delta = optimal_spread_bp(p.gamma, sigma, p.horizon_min, p.kappa)
+    delta = optimal_spread_bp(p.gamma, sigma, p.horizon_min, kappa)
+    if coin:
+        delta = max(delta, 2 * p.min_half_for(coin))
     bid_bp = min(r - delta / 2, -p.min_edge_bp)
     ask_bp = max(r + delta / 2, p.min_edge_bp)
     eps = 1e-9

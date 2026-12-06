@@ -20,7 +20,7 @@ import sys
 import time
 from dataclasses import dataclass
 
-from config import LEVERAGE_HARD_CAP, Params
+from config import LEVERAGE_HARD_CAP, Params, load_calib
 from sim import Event, PaperDesk, compare_table, fills_path
 from strategy import FlowToxicity, VolEstimator, apply_exposure_cap, lot_size, make_quote, quote_sizes
 
@@ -194,7 +194,7 @@ class LiveDesk:
                     continue
 
             lot = lot_size(sizing_equity, mid, p.equity_frac, p.leverage)
-            qt = make_quote(p, mid, szi / lot, sigma, self.tox[c])
+            qt = make_quote(p, mid, szi / lot, sigma, self.tox[c], coin=c)
             bid_on, ask_on, used = apply_exposure_cap(szi, mid, lot, qt.bid_on, qt.ask_on, budget)
             budget -= used
             bsz, asz = quote_sizes(szi, lot)
@@ -370,6 +370,7 @@ def main():
                     help="全銘柄合計の建玉上限（資産の何倍か）")
     ap.add_argument("--max-account", type=float, default=0.0,
                     help="口座資金の上限（USD、失ってもいい額）。本番では必須")
+    ap.add_argument("--calib", help="calibrate.py の出力（銘柄ごとのスプレッド）")
     ap.add_argument("--live", action="store_true", help="実際に注文を出す")
     ap.add_argument("--testnet", action="store_true")
     ap.add_argument("--interval", type=float, default=Params.requote_s)
@@ -386,6 +387,8 @@ def main():
         sys.exit("本番では --max-account（失ってもいい額、USD）を指定してください")
     p = Params(leverage=a.leverage, max_gross_x=a.max_gross, max_account_usd=a.max_account,
                requote_s=a.interval)
+    if a.calib:
+        load_calib(p, a.calib)
     coins = [c.strip() for c in a.coins.split(",") if c.strip()]
     if a.live:
         if not a.testnet and os.environ.get("HL_CONFIRM_LIVE") != "yes":

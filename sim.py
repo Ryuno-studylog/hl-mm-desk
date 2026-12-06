@@ -14,7 +14,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
-from config import Params
+from config import load_calib, Params
 from strategy import FlowToxicity, VolEstimator, apply_exposure_cap, lot_size, make_quote, quote_sizes
 
 
@@ -223,7 +223,7 @@ class PaperDesk:
             s.ask = (max(fair * (1 + h), s.mid * (1 + self.p.min_edge_bp / 1e4)), asz)
             s.spread_bp = (s.ask[0] - s.bid[0]) / s.mid * 1e4
         else:
-            qt = make_quote(self.p, s.mid, s.pos / lot, s.vol.sigma, s.tox)
+            qt = make_quote(self.p, s.mid, s.pos / lot, s.vol.sigma, s.tox, coin=coin)
             bid_on, ask_on, _ = apply_exposure_cap(s.pos, s.mid, lot, qt.bid_on, qt.ask_on,
                                                    self._exposure_budget(coin, eq))
             s.bid = (qt.bid_px, bsz) if bid_on else None
@@ -414,10 +414,13 @@ def main():
                     help="全銘柄合計の建玉上限（資産の何倍か）")
     ap.add_argument("--impact", type=float, default=0.4, help="合成データの逆選択の強さ")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--calib", help="calibrate.py の出力（銘柄ごとのスプレッド）")
     ap.add_argument("--compare", action="store_true", help="素朴な戦略と並べて比較")
     ap.add_argument("--fills", help="約定記録のCSV（--compare時は _as / _naive が付く）")
     a = ap.parse_args()
     p = Params(leverage=a.leverage, max_gross_x=a.max_gross)
+    if a.calib:
+        load_calib(p, a.calib)
     if a.csv:
         events = load_csv(a.csv)
         coins = sorted({e.coin for e in events})

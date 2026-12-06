@@ -1,5 +1,5 @@
 """デスクのパラメータ。デフォルト値は元投稿の数値を使い、レバレッジだけ安全側に下げている。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 LEVERAGE_HARD_CAP = 3.0         # コードで許すレバレッジ・合計建玉の上限
@@ -26,6 +26,16 @@ class Params:
     max_lots: float = 4.0        # |q| の上限（ロット数）
     min_edge_bp: float = 0.5     # ミッドから最低この距離は離す（post-onlyの安全幅）
 
+    # --- 銘柄ごとの調整（calibrate.py が作る calib.json で上書き） ---
+    coin_kappa: dict = field(default_factory=dict)     # 銘柄ごとの κ
+    coin_min_half: dict = field(default_factory=dict)  # 銘柄ごとの片側スプレッドの最小値 (bp)
+
+    def kappa_for(self, coin: str) -> float:
+        return self.coin_kappa.get(coin, self.kappa)
+
+    def min_half_for(self, coin: str) -> float:
+        return self.coin_min_half.get(coin, 0.0)
+
     # --- ボラティリティ推定 ---
     sigma_floor: float = 2.0     # σの下限 (bp/√min)
     sigma_halflife_s: float = 120.0
@@ -48,3 +58,13 @@ class Params:
     # --- 比較用の素朴な戦略（Jane Street大会の51行版相当） ---
     # 直近の約定価格を適正価格とみなし、固定幅で上下に置くだけ。在庫・ボラ・フローは見ない
     naive_half_spread_bp: float = 15.0
+
+
+def load_calib(p: Params, path: str) -> Params:
+    """calibrate.py が出力した calib.json を Params に反映する。"""
+    import json
+    with open(path) as f:
+        c = json.load(f)
+    p.coin_kappa.update({k: v["kappa"] for k, v in c["coins"].items()})
+    p.coin_min_half.update({k: v["min_half_bp"] for k, v in c["coins"].items()})
+    return p

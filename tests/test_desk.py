@@ -389,3 +389,18 @@ def test_live_exits_when_feed_goes_stale():
     with pytest.raises(SystemExit) as e:
         d.step(t + 120)                       # 2分データが来ない
     assert e.value.code == 3 and not info.orders and d.halted
+
+
+def test_calibration_fits_kappa_and_applies(tmp_path):
+    import json
+    from calibrate import fit_kappa
+    from config import load_calib
+    ev = synthetic_events({"A": 10.0}, 0.5, seed=4, kappa=0.2, impact=0.0)
+    fit = fit_kappa(ev)["A"]
+    assert 0.12 < fit["kappa_fit"] < 0.3                 # 生成に使ったκ=0.2を大まかに復元
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"coins": {"A": {"kappa": 0.2, "min_half_bp": 3.0}}}))
+    p = load_calib(Params(), str(path))
+    qt = make_quote(p, 100.0, 0, 2.0, coin="A")
+    assert qt.ask_bp >= 3.0 and qt.bid_bp <= -3.0
+    assert make_quote(p, 100.0, 0, 2.0, coin="B").delta_bp == make_quote(P, 100.0, 0, 2.0).delta_bp
