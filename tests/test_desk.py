@@ -313,3 +313,37 @@ def test_live_respects_gross_cap():
     info.szi = 4.0          # 4 HYPE × $42 = $168 を保有、資産$200 → 残り$32 < 1ロット$40
     d.step(0)
     assert [o["is_buy"] for o in ex.placed] == [False]   # 売り（減らす側）だけ
+
+
+# ---- 失ってもいい額の上限 ----
+def test_live_refuses_account_above_cap():
+    import pytest
+    info = FakeInfo()
+    info.equity = 2000.0
+    d = LiveDesk(Params(max_account_usd=650), ["HYPE"], info, FakeEx(info), "0x0", log=lambda *a: None)
+    with pytest.raises(SystemExit):
+        d.step(0)
+    assert d.halted
+
+
+def test_live_sizes_on_cap_after_profit():
+    info = FakeInfo()
+    info.equity = 600.0
+    ex = FakeEx(info)
+    d = LiveDesk(Params(max_account_usd=600), ["HYPE"], info, ex, "0x0", log=lambda *a: None)
+    d.step(0)
+    first = max(o["sz"] for o in ex.placed)
+    info.equity, info.orders, ex.placed = 1200.0, [], []    # 利益で資金が倍に
+    d.step(5)
+    assert max(o["sz"] for o in ex.placed) == first          # サイズは上限額基準のまま
+
+
+def test_cli_rejects_excess_leverage(monkeypatch):
+    import pytest
+    import live
+    monkeypatch.setattr(sys, "argv", ["live.py", "--leverage", "5"])
+    with pytest.raises(SystemExit):
+        live.main()
+    monkeypatch.setattr(sys, "argv", ["live.py", "--live"])
+    with pytest.raises(SystemExit, match="max-account"):
+        live.main()

@@ -2,6 +2,9 @@
 from dataclasses import dataclass
 
 
+LEVERAGE_HARD_CAP = 3.0         # コードで許すレバレッジ・合計建玉の上限
+
+
 @dataclass
 class Params:
     # --- Avellaneda-Stoikov（単位は bp と分） ---
@@ -19,6 +22,7 @@ class Params:
     equity_frac: float = 0.20    # 1ロット = 資産 × equity_frac × leverage ÷ ミッド
     leverage: float = 1.0        # レバレッジなし（元投稿は50倍）
     max_gross_x: float = 1.0     # 全銘柄合計の建玉（＋約定しうる新規注文）は資産のこの倍数まで
+    max_account_usd: float = 0.0 # 口座資金の上限（失ってもいい額）。0=未設定。本番では必須
     max_lots: float = 4.0        # |q| の上限（ロット数）
     min_edge_bp: float = 0.5     # ミッドから最低この距離は離す（post-onlyの安全幅）
 

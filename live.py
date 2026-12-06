@@ -7,6 +7,8 @@
 
 本番・テストネットでは環境変数 HL_PRIVATE_KEY（APIウォレットの秘密鍵）と
 HL_ACCOUNT_ADDRESS（メインのアカウントのアドレス）が必要。
+専用サブアカウントで動かす場合は HL_SUBACCOUNT_ADDRESS も設定する（推奨）。
+本番では --max-account（失ってもいい額、USD）が必須。口座の資金がこれを超えていると起動しない。
 """
 import argparse
 import csv
@@ -17,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 
-from config import Params
+from config import LEVERAGE_HARD_CAP, Params
 from sim import Event, PaperDesk, compare_table, fills_path
 from strategy import FlowToxicity, VolEstimator, apply_exposure_cap, lot_size, make_quote, quote_sizes
 
@@ -103,12 +105,19 @@ class LiveDesk:
         opens = self._open_orders()
         if self.start_equity is None:
             self.start_equity = equity
+            if p.max_account_usd and equity > p.max_account_usd * 1.05:
+                self.halted = True
+                raise SystemExit(
+                    f"口座の資金 ${equity:,.2f} が上限 ${p.max_account_usd:,.2f} を超えています。\n"
+                    "ロスカット時は口座の資金全体が失われうるので、専用のサブアカウントに上限以下だけ入れて動かしてください。")
+        # 注文サイズは上限額を基準にする（利益で資金が増えても建玉は上限額基準のまま）
+        sizing_equity = min(equity, p.max_account_usd) if p.max_account_usd else equity
         if equity < self.start_equity * (1 - p.max_drawdown_pct / 100):
             return self._halt(f"資産 ${equity:.2f} が最大ドローダウン {p.max_drawdown_pct}% を超えた", opens)
 
         cancels, orders = [], []
         # 全銘柄合計の建玉枠：今の建玉を引き、新規注文を出すたびに減らしていく
-        budget = p.max_gross_x * equity - sum(abs(float(pos[c]["szi"])) * float(mids[c])
+        budget = p.max_gross_x * sizing_equity - sum(abs(float(pos[c]["szi"])) * float(mids[c])
                                               for c in self.coins if c in pos)
         for c in self.coins:
             mid = float(mids[c])
@@ -129,7 +138,7 @@ class LiveDesk:
                     self.ex.market_close(c)
                     continue
 
-            lot = lot_size(equity, mid, p.equity_frac, p.leverage)
+            lot = lot_size(sizing_equity, mid, p.equity_frac, p.leverage)
             qt = make_quote(p, mid, szi / lot, sigma, self.tox[c])
             bid_on, ask_on, used = apply_exposure_cap(szi, mid, lot, qt.bid_on, qt.ask_on, budget)
             budget -= used
@@ -243,17 +252,25 @@ def run_live(p: Params, coins, testnet: bool, interval: float):
     from hyperliquid.utils import constants
 
     key, addr = os.environ.get("HL_PRIVATE_KEY"), os.environ.get("HL_ACCOUNT_ADDRESS")
+    sub_addr = os.environ.get("HL_SUBACCOUNT_ADDRESS")   # 専用サブアカウントで動かす場合
     if not key or not addr:
         sys.exit("環境変数 HL_PRIVATE_KEY と HL_ACCOUNT_ADDRESS を設定してください")
     url = constants.TESTNET_API_URL if testnet else constants.MAINNET_API_URL
     wallet = eth_account.Account.from_key(key)
     info = Info(url, skip_ws=False)
-    ex = Exchange(wallet, url, account_address=addr)
-    desk = LiveDesk(p, coins, info, ex, addr)
+    if sub_addr:
+        ex = Exchange(wallet, url, vault_address=sub_addr)
+        trade_addr = sub_addr
+    else:
+        ex = Exchange(wallet, url, account_address=addr)
+        trade_addr = addr
+    desk = LiveDesk(p, coins, info, ex, trade_addr)
     for c in coins:
         info.subscribe({"type": "trades", "coin": c}, desk.on_trades)
     desk.setup()
-    print(f"{'テストネット' if testnet else '【本番】'}で稼働開始：{', '.join(coins)}  レバレッジ{p.leverage}倍")
+    print(f"{'テストネット' if testnet else '【本番】'}で稼働開始：{', '.join(coins)}  "
+          f"レバレッジ{p.leverage}倍  合計建玉{p.max_gross_x}倍  資金上限${p.max_account_usd:,.0f}"
+          f"{'  サブアカウント' if sub_addr else ''}")
     try:
         while not desk.halted:
             desk.step(time.time())
@@ -271,6 +288,8 @@ def main():
     ap.add_argument("--leverage", type=float, default=Params.leverage)
     ap.add_argument("--max-gross", type=float, default=Params.max_gross_x,
                     help="全銘柄合計の建玉上限（資産の何倍か）")
+    ap.add_argument("--max-account", type=float, default=0.0,
+                    help="口座資金の上限（USD、失ってもいい額）。本番では必須")
     ap.add_argument("--live", action="store_true", help="実際に注文を出す")
     ap.add_argument("--testnet", action="store_true")
     ap.add_argument("--interval", type=float, default=Params.requote_s)
@@ -280,7 +299,12 @@ def main():
     ap.add_argument("--fills", default="fills.csv",
                     help="ペーパートレードの約定記録（fills_as.csv / fills_naive.csv に保存）")
     a = ap.parse_args()
-    p = Params(leverage=a.leverage, max_gross_x=a.max_gross, requote_s=a.interval)
+    if a.leverage > LEVERAGE_HARD_CAP or a.max_gross > LEVERAGE_HARD_CAP:
+        sys.exit(f"レバレッジ・合計建玉は {LEVERAGE_HARD_CAP} 倍までです")
+    if a.live and not a.testnet and a.max_account <= 0:
+        sys.exit("本番では --max-account（失ってもいい額、USD）を指定してください")
+    p = Params(leverage=a.leverage, max_gross_x=a.max_gross, max_account_usd=a.max_account,
+               requote_s=a.interval)
     coins = [c.strip() for c in a.coins.split(",") if c.strip()]
     if a.live:
         if not a.testnet:
